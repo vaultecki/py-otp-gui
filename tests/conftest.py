@@ -1,15 +1,8 @@
 """Shared pytest fixtures."""
 
-import sys
-from pathlib import Path
-
-# Allow `import otp_class`, `import crypt_utils`, etc. from the project root
-# since the modules use flat (non-package) imports.
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
 import pytest
 
-import config_manager
+from vaultotp import config_manager
 
 
 @pytest.fixture(autouse=True)

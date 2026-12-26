@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.vaultecki.VaultOTP</id>
+  <name>VaultOTP</name>
+  <summary>Generate one-time passwords from an encrypted vault</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <description>
+    <p>
+      VaultOTP generates the time-based one-time passwords (TOTP) used for
+      two-factor authentication. Entries are added from a QR code image or an
+      otpauth link and are stored in a password-protected, encrypted file on
+      your computer. The app works offline and needs no account.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.vaultecki.VaultOTP.desktop</launchable>
+  <content_rating type="oars-1.1"/>
+  <url type="homepage">https://github.com/vaultecki/py-otp-gui</url>
+  <url type="bugtracker">https://github.com/vaultecki/py-otp-gui/issues</url>
+  <developer id="io.github.vaultecki">
+    <name>ecki</name>
+  </developer>
+  <releases>
+    <release version="0.2.0" date="2026-12-26"/>
+    <release version="0.1.2" date="2026-07-18"/>
+  </releases>
+</component>

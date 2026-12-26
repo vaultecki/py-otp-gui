@@ -1,4 +1,4 @@
-# Copyright [2025] [ecki]
+# Copyright 2025 ecki
 # SPDX-License-Identifier: Apache-2.0
 
 """
@@ -11,8 +11,11 @@ directory creation and error handling.
 import json
 import logging
 import os
+import tempfile
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any
+
+from vaultotp import exceptions
 
 logger = logging.getLogger(__name__)
 
@@ -24,7 +27,8 @@ class ConfigManager:
     Features:
     - Automatic config directory creation
     - Platform-specific paths (Windows/Linux)
-    - Safe loading with fallback to empty config
+    - Refuses to load damaged files instead of overwriting them later
+    - Atomic saving
     - Type-safe get/set operations
     """
 
@@ -39,7 +43,7 @@ class ConfigManager:
         self.app_name = app_name
         self.config_path: Path = self._get_config_path(app_name)
         self.config_file: Path = self.config_path / filename
-        self.data: Dict[str, Any] = {}
+        self.data: dict[str, Any] = {}
         self._ensure_directory_exists()
         self.load()
 
@@ -92,47 +96,70 @@ class ConfigManager:
         """
         Load configuration from file.
 
-        If file doesn't exist or is invalid, starts with empty config.
-        Does not raise exceptions - logs warnings instead.
+        A missing file means an empty config. A file that exists but can't be
+        read must not: the next save would overwrite the vault in it.
+
+        Raises:
+            ConfigFileError: If the file is damaged or can't be read
         """
+        self.data = {}
+        if not self.config_file.exists():
+            logger.info("Config file not found, starting with empty config")
+            return
+
         try:
-            if not self.config_file.exists():
-                logger.info("Config file not found, starting with empty config")
-                self.data = {}
-                return
-
             with self.config_file.open(encoding="utf-8") as f:
-                self.data = json.load(f)
-                logger.info(f"Loaded config with {len(self.data)} entries")
-
-        except json.JSONDecodeError as e:
-            logger.warning(f"Config file invalid JSON: {e}. Starting with empty config.")
-            self.data = {}
+                data = json.load(f)
+        except ValueError as e:  # invalid JSON or invalid UTF-8
+            raise exceptions.ConfigFileError(self._damaged_message()) from e
         except OSError as e:
-            logger.warning(f"Could not read config file: {e}. Starting with empty config.")
-            self.data = {}
+            raise exceptions.ConfigFileError(
+                f"The config file could not be read: {e}"
+            ) from e
+
+        if not isinstance(data, dict):
+            raise exceptions.ConfigFileError(self._damaged_message())
+
+        self.data = data
+        logger.info(f"Loaded config with {len(self.data)} entries")
+
+    def _damaged_message(self) -> str:
+        return (
+            f"The config file is damaged:\n{self.config_file}\n\n"
+            "It was not changed. You can replace it with one of the backups "
+            f"({self.config_file.name}.backup_...) in the same folder."
+        )
 
     def save(self) -> None:
         """
         Save configuration to file.
 
-        Creates formatted JSON with 4-space indentation.
+        Writes a temporary file first and then replaces the old one, so that a
+        crash or a full disk can't leave a half-written vault behind.
 
         Raises:
-            IOError: If file cannot be written
+            OSError: If file cannot be written
         """
         try:
             # Ensure directory still exists
             self._ensure_directory_exists()
 
-            with self.config_file.open("w", encoding="utf-8") as f:
-                json.dump(self.data, f, indent=4, ensure_ascii=False)
-
+            # Follow a symlink instead of replacing it
+            target = self.config_file.resolve()
+            # mkstemp creates the file readable and writable by its owner only
+            fd, temp_name = tempfile.mkstemp(
+                dir=target.parent, prefix=target.name + ".", suffix=".tmp"
+            )
+            temp_file = Path(temp_name)
             try:
-                # Restrict to owner-only so other local users can't read the vault
-                self.config_file.chmod(0o600)
-            except OSError as e:
-                logger.warning(f"Could not set config file permissions: {e}")
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump(self.data, f, indent=4, ensure_ascii=False)
+                    f.flush()
+                    os.fsync(f.fileno())
+                temp_file.replace(target)
+            except BaseException:
+                temp_file.unlink(missing_ok=True)
+                raise
 
             logger.debug(f"Saved config with {len(self.data)} entries")
 
@@ -211,21 +238,3 @@ class ConfigManager:
     def __repr__(self) -> str:
         """String representation of config manager."""
         return f"ConfigManager(app='{self.app_name}', entries={len(self.data)})"
-
-
-if __name__ == '__main__':
-    # Test configuration manager
-    logging.basicConfig(
-        level=logging.DEBUG,
-        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-    )
-
-    logger.info("Testing ConfigManager")
-
-    config = ConfigManager("TestApp", "test_config.json")
-    config.set("test_key", "test_value")
-    config.set("test_number", 42)
-    config.save()
-
-    logger.info(f"Config: {config}")
-    logger.info(f"Test key value: {config.get('test_key')}")

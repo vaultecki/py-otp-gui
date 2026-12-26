@@ -1,40 +1,93 @@
-# Copyright [2025] [ecki]
+# Copyright 2025 ecki
 # SPDX-License-Identifier: Apache-2.0
 
 """
 Extra Windows Module - Additional dialog windows for OTP Manager.
 
-Contains dialogs for adding OTP entries, changing passwords, and displaying QR codes.
+Contains dialogs for unlocking the vault, adding OTP entries, changing passwords,
+and displaying QR codes.
 """
 
+import contextlib
 import logging
 import time
 import tkinter
 from tkinter import filedialog, messagebox
 
-import exceptions
-import service
+from vaultotp import exceptions, qr_generator, service
+from vaultotp.otp_class import MIN_PASSWORD_LENGTH
 
 logger = logging.getLogger(__name__)
 
-# QR Generator import with fallback
-try:
-    import qr_generator
 
-    QR_AVAILABLE = True
-except ImportError:
-    QR_AVAILABLE = False
-    logger.warning("qr_generator module not available - QR code features disabled")
+class ModalDialog(tkinter.Toplevel):
+    """Base class for dialogs that block the main window while they are open."""
+
+    def __init__(self, master):
+        super().__init__(master)
+        self.transient(master)
+
+        # The main window's mousewheel binding reaches every window, so it is
+        # suspended while this dialog is open
+        master.unbind_mousewheel()
+        self.bind("<Destroy>", self._on_destroy)
+        # Only a visible window can reliably grab the input
+        self.bind("<Map>", self._on_map)
+        self.bind("<Escape>", lambda e: self.destroy())
+
+    def _on_map(self, event):
+        if event.widget is self:
+            self.grab_set()
+
+    def _on_destroy(self, event):
+        # Also called for every widget inside the dialog
+        if event.widget is self:
+            # The main window may be closing as well
+            with contextlib.suppress(tkinter.TclError):
+                self.master.bind_mousewheel()
 
 
-class AddOtp(tkinter.Toplevel):
+class PasswordWindow(ModalDialog):
+    """Password input window for unlocking the vault."""
+
+    def __init__(self, master, on_success):
+        super().__init__(master)
+        logger.info("Opening password input window")
+        self.title("Unlock Vault")
+        self.on_success = on_success
+
+        tkinter.Label(self, text="Enter the password of your vault").pack(padx=60, pady=(25, 10))
+
+        self.password_entry = tkinter.Entry(self, show="*", width=30)
+        self.password_entry.pack(padx=30)
+        self.password_entry.bind('<Return>', lambda e: self.send_password())
+        self.password_entry.focus()
+
+        tkinter.Button(self, text="Unlock", command=self.send_password).pack(pady=20)
+
+    def send_password(self):
+        """Attempt to unlock vault with entered password."""
+        try:
+            self.master.otp.unlock_with_password(self.password_entry.get())
+        except exceptions.OTPException as e:
+            messagebox.showerror("Could Not Unlock", str(e), parent=self)
+            self.password_entry.delete(0, tkinter.END)
+            return
+        except Exception as e:
+            logger.exception("Unlocking failed")
+            messagebox.showerror("Error", f"Unexpected error: {e}", parent=self)
+            return
+        self.destroy()
+        self.on_success()
+
+
+class AddOtp(ModalDialog):
     """Dialog window for adding new OTP entries."""
 
     def __init__(self, master):
         super().__init__(master)
         logger.info("Opening add OTP entry window")
         self.title("Add OTP Entry")
-        self.geometry(self.master.otp.config.get("otp_add_geometry", "500x300"))
 
         # Instructions
         tkinter.Label(self, text="Add a new OTP entry", font=("Arial", 12, "bold")).grid(
@@ -73,23 +126,15 @@ class AddOtp(tkinter.Toplevel):
         # Configure column weights for resizing
         self.grid_columnconfigure(1, weight=1)
 
-        self.transient(master)
-        self.grab_set()
-
-        # Suspend the main window's global mousewheel binding while this
-        # modal dialog is open, and restore it once the dialog closes.
-        master.unbind_mousewheel()
-        self.bind("<Destroy>", lambda e: master.bind_mousewheel())
-
     def click_button_filemanager(self):
         """Open file dialog to select QR code image."""
         logger.debug("Opening file manager to choose file")
         files = [
-            ("Image files", "*.png *.jpg *.jpeg *.bmp *.gif"),
+            ("Image files", "*.png *.jpg *.jpeg *.bmp *.gif *.webp"),
             ("PNG files", "*.png"),
             ("All files", "*.*")
         ]
-        file_path = filedialog.askopenfilename(filetypes=files)
+        file_path = filedialog.askopenfilename(filetypes=files, parent=self)
         if file_path:
             self.entry_filename.delete(0, tkinter.END)
             self.entry_filename.insert(0, str(file_path))
@@ -100,20 +145,19 @@ class AddOtp(tkinter.Toplevel):
 
         filename = self.entry_filename.get().strip()
         if not filename:
-            messagebox.showwarning("No File", "Please select a QR code image first.")
+            messagebox.showwarning("No File", "Please select a QR code image first.", parent=self)
             return
 
         try:
             text = service.read_uri_from_qr_image(filename)
             self.entry_text.delete(0, tkinter.END)
             self.entry_text.insert(0, str(text))
-            messagebox.showinfo("Success", "QR code read successfully!")
         except FileNotFoundError as e:
-            messagebox.showerror("File Error", str(e))
+            messagebox.showerror("File Error", str(e), parent=self)
         except exceptions.QRCodeNotFoundError as e:
-            messagebox.showerror("QR Code Error", str(e))
+            messagebox.showerror("QR Code Error", str(e), parent=self)
         except Exception as e:
-            messagebox.showerror("Error", f"Unexpected error: {e}")
+            messagebox.showerror("Error", f"Unexpected error: {e}", parent=self)
 
     def on_click_add(self):
         """Add OTP entry to vault."""
@@ -121,65 +165,63 @@ class AddOtp(tkinter.Toplevel):
         uri_text = self.entry_text.get().strip()
 
         if not uri_text:
-            messagebox.showwarning("Empty Input", "Please enter an OTP URL.")
+            messagebox.showwarning("Empty Input", "Please enter an OTP URL.", parent=self)
             return
 
         try:
-            self.master.otp.add_uri(uri_text, time.time())
-            self.master.otp.save()
+            with self.master.saved_changes():
+                self.master.otp.add_uri(uri_text, time.time())
             self.master.update_rows()
-            messagebox.showinfo("Success", "OTP entry added successfully!")
+            self.master.show_status("Entry added")
             self.destroy()
         except exceptions.UriError as err:
-            messagebox.showerror("Invalid URI", f"Could not add URI: {err}")
+            messagebox.showerror("Invalid URI", f"Could not add URI: {err}", parent=self)
         except Exception as err:
-            messagebox.showerror("Error", f"Unexpected error: {err}")
+            messagebox.showerror("Error", f"Unexpected error: {err}", parent=self)
 
 
-class ChangePw(tkinter.Toplevel):
-    """Dialog window for changing vault password."""
+class ChangePw(ModalDialog):
+    """Dialog window for setting the first or changing the current vault password."""
 
     def __init__(self, master):
         super().__init__(master)
         logger.info("Opening change password window")
-        self.title("Change Password")
-        self.geometry(self.master.otp.config.get("pw_change_geometry", "400x250"))
+        self.is_first = master.otp.needs_password
+        title = "Set Password" if self.is_first else "Change Password"
+        self.title(title)
 
         # Title
-        tkinter.Label(self, text="Set New Password", font=("Arial", 12, "bold")).grid(
-            row=0, column=0, columnspan=2, padx=5, pady=15
+        heading = "Choose a password for your new vault" if self.is_first else "Set New Password"
+        tkinter.Label(self, text=heading, font=("Arial", 12, "bold")).grid(
+            row=0, column=0, columnspan=2, padx=30, pady=(15, 5)
+        )
+        tkinter.Label(self, text="It can't be recovered. Without it, your entries are lost.").grid(
+            row=1, column=0, columnspan=2, padx=30, pady=(0, 10)
         )
 
         # Password 1
         self.label_password_1 = tkinter.Label(self, text="New Password:")
-        self.label_password_1.grid(row=1, column=0, padx=5, pady=10, sticky=tkinter.E)
+        self.label_password_1.grid(row=2, column=0, padx=5, pady=10, sticky=tkinter.E)
         self.entry_password_1 = tkinter.Entry(self, width=25, show='*')
-        self.entry_password_1.grid(row=1, column=1, padx=5, pady=10, sticky="w")
+        self.entry_password_1.grid(row=2, column=1, padx=5, pady=10, sticky="w")
         self.entry_password_1.focus()
 
         # Password 2
         self.label_password_2 = tkinter.Label(self, text="Confirm Password:")
-        self.label_password_2.grid(row=2, column=0, padx=5, pady=10, sticky=tkinter.E)
+        self.label_password_2.grid(row=3, column=0, padx=5, pady=10, sticky=tkinter.E)
         self.entry_password_2 = tkinter.Entry(self, width=25, show='*')
-        self.entry_password_2.grid(row=2, column=1, padx=5, pady=10, sticky="w")
+        self.entry_password_2.grid(row=3, column=1, padx=5, pady=10, sticky="w")
         self.entry_password_2.bind('<Return>', lambda e: self.on_click_set())
 
         # Password strength hint
-        tkinter.Label(self, text="Minimum 4 characters", fg="gray", font=("Arial", 8)).grid(
-            row=3, column=1, sticky="w", padx=5
+        hint = f"Minimum {MIN_PASSWORD_LENGTH} characters"
+        tkinter.Label(self, text=hint, fg="gray", font=("Arial", 8)).grid(
+            row=4, column=1, sticky="w", padx=5
         )
 
         # Set button
-        tkinter.Button(self, text="Change Password", command=self.on_click_set,
-                       bg="blue", fg="white").grid(row=4, column=0, columnspan=2, pady=20)
-
-        self.transient(master)
-        self.grab_set()
-
-        # Suspend the main window's global mousewheel binding while this
-        # modal dialog is open, and restore it once the dialog closes.
-        master.unbind_mousewheel()
-        self.bind("<Destroy>", lambda e: master.bind_mousewheel())
+        tkinter.Button(self, text=title, command=self.on_click_set,
+                       bg="blue", fg="white").grid(row=5, column=0, columnspan=2, pady=20)
 
     def on_click_set(self):
         """Set new password after validation."""
@@ -189,48 +231,36 @@ class ChangePw(tkinter.Toplevel):
         password2 = self.entry_password_2.get()
 
         if password1 != password2:
-            messagebox.showwarning("Password Mismatch", "Passwords do not match!")
+            messagebox.showwarning("Password Mismatch", "Passwords do not match!", parent=self)
             return
 
-        if len(password1) < 4:
-            messagebox.showwarning("Password Too Short", "Password must be at least 4 characters long!")
+        if len(password1) < MIN_PASSWORD_LENGTH:
+            messagebox.showwarning("Password Too Short",
+                                   f"Password must be at least {MIN_PASSWORD_LENGTH} characters long!",
+                                   parent=self)
             return
 
-        if messagebox.askyesno("Confirm Password Change",
-                               "Are you sure you want to change the password?"):
-            try:
-                self.master.otp.set_new_password(password1)
-                self.master.otp.save()
-                messagebox.showinfo("Success", "Password changed successfully!")
-                self.destroy()
-            except Exception as e:
-                messagebox.showerror("Error", f"Could not change password: {e}")
+        previous_key = self.master.otp.key
+        try:
+            self.master.otp.set_new_password(password1)
+            self.master.otp.save()
+        except Exception as e:
+            self.master.otp.key = previous_key
+            messagebox.showerror("Error", f"Could not set the password: {e}", parent=self)
+            return
+        self.master.show_status("Password set" if self.is_first else "Password changed")
+        self.destroy()
 
 
-class QRCodeWindow(tkinter.Toplevel):
+class QRCodeWindow(ModalDialog):
     """Dialog window for displaying OTP QR code."""
 
     def __init__(self, master, uri: str, name: str = "OTP Entry"):
         super().__init__(master)
-        logger.info(f"Opening QR code window for: {name}")
+        logger.info("Opening QR code window")
         self.title(f"QR Code - {name}")
-        self.geometry("450x550")
         self.uri = uri
         self.name = name
-
-        # Suspend the main window's global mousewheel binding while this
-        # modal dialog is open, and restore it once the dialog closes.
-        master.unbind_mousewheel()
-        self.bind("<Destroy>", lambda e: master.bind_mousewheel())
-
-        # Check if QR generator is available
-        if not QR_AVAILABLE:
-            tkinter.Label(self, text="QR Code generation not available",
-                          font=("Arial", 12), fg="red").pack(pady=20)
-            tkinter.Label(self, text="Please install: pip install qrcode[pil]").pack(pady=10)
-            tkinter.Button(self, text="Close", command=self.destroy).pack(pady=20)
-            self.transient(master)
-            return
 
         # Title
         title_label = tkinter.Label(self, text=name, font=("Arial", 14, "bold"))
@@ -281,9 +311,6 @@ class QRCodeWindow(tkinter.Toplevel):
                                    font=("Arial", 9), justify=tkinter.CENTER)
         info_label.pack(pady=10)
 
-        self.transient(master)
-        self.grab_set()
-
     def _generate_qr_code(self):
         """Generate and display QR code."""
         try:
@@ -316,35 +343,21 @@ class QRCodeWindow(tkinter.Toplevel):
             defaultextension=".png",
             initialfile=default_filename,
             filetypes=[("PNG files", "*.png"), ("All files", "*.*")],
-            title="Save QR Code"
+            title="Save QR Code",
+            parent=self
         )
 
         if filepath:
             try:
                 success = qr_generator.QRGenerator.save_qr_to_file(self.uri, filepath, size=500)
                 if success:
-                    messagebox.showinfo("Success", f"QR code saved to:\n{filepath}")
+                    messagebox.showinfo("Success", f"QR code saved to:\n{filepath}", parent=self)
                 else:
-                    messagebox.showerror("Error", "Failed to save QR code")
+                    messagebox.showerror("Error", "Failed to save QR code", parent=self)
             except Exception as e:
-                messagebox.showerror("Error", f"Could not save QR code: {e}")
+                messagebox.showerror("Error", f"Could not save QR code: {e}", parent=self)
 
     def on_copy_uri(self):
         """Copy OTP URI to clipboard."""
         logger.debug("Copying URI to clipboard")
-        try:
-            self.clipboard_clear()
-            self.clipboard_append(self.uri)
-            self.master._show_status("URI copied to clipboard!")
-        except Exception as e:
-            messagebox.showerror("Error", f"Could not copy URI: {e}")
-
-
-if __name__ == '__main__':
-    # Test windows
-    logging.basicConfig(
-        level=logging.DEBUG,
-        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-    )
-
-    logger.info("Extra Windows Module - Ready for import")
+        self.master.copy_text(self.uri, "URI copied! Clipboard clears in 30s")

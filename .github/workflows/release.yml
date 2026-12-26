@@ -1,0 +1,176 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  # Tries out the builds without publishing anything.
+  pull_request:
+    paths:
+      - "packaging/**"
+      - "pyproject.toml"
+      - "main.py"
+      - ".github/workflows/release.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  check-version:
+    name: Check version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Compare tag with the version in the code
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            python packaging/check_version.py "$GITHUB_REF_NAME"
+          else
+            python packaging/check_version.py
+          fi
+
+  build-windows:
+    name: Build Windows exe
+    needs: check-version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install app + build tools
+        run: |
+          pip install .
+          pip install pyinstaller
+
+      # Only needed for videos. The app reads images, so there is no need to ship FFmpeg.
+      - name: Remove FFmpeg from OpenCV
+        shell: python
+        run: |
+          import sysconfig
+          from pathlib import Path
+          files = list(Path(sysconfig.get_path("platlib"), "cv2").glob("opencv_videoio_ffmpeg*.dll"))
+          assert files, "nothing to remove"
+          for file in files:
+              print("Removing", file)
+              file.unlink()
+
+      - name: Collect license texts
+        run: python packaging/collect_licenses.py THIRD-PARTY-LICENSES.txt vaultotp pyinstaller setuptools
+
+      - name: Build exe
+        run: >
+          pyinstaller --onefile --windowed
+          --name VaultOTP
+          --icon packaging/icon/icon.ico
+          --collect-data vaultotp
+          --hidden-import _cffi_backend
+          --add-data "LICENSE;."
+          --add-data "THIRD-PARTY-LICENSES.txt;."
+          main.py
+
+      - name: Rename artifact with version
+        shell: bash
+        run: |
+          version=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          mv dist/VaultOTP.exe "dist/VaultOTP-${version}-windows.exe"
+          mv THIRD-PARTY-LICENSES.txt "dist/VaultOTP-${version}-windows-licenses.txt"
+
+      # The release job only runs if these succeed, so a broken exe isn't published.
+      - name: Start the finished exe
+        shell: pwsh
+        run: |
+          $app = Start-Process (Get-Item dist/*.exe).FullName -PassThru
+          foreach ($second in 1..90) {
+            Start-Sleep -Seconds 1
+            if ($app.HasExited) { throw "The exe stopped with exit code $($app.ExitCode)" }
+            $titles = @(Get-Process VaultOTP* | ForEach-Object MainWindowTitle)
+            if ($titles -ccontains "VaultOTP") { break }
+          }
+          Get-Process VaultOTP* | Stop-Process -Force
+          # An error dialog would have another title.
+          if ($titles -cnotcontains "VaultOTP") { throw "Unexpected windows: $titles" }
+          "The window opened after $second seconds"
+
+      - name: Read QR code images without FFmpeg
+        run: |
+          pip install pytest
+          python -m pytest -v tests/test_service.py
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: windows-exe
+          path: dist/VaultOTP-*-windows*
+          if-no-files-found: error
+
+  build-flatpak:
+    name: Build Flatpak
+    needs: check-version
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-25.08
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Generate pinned Python dependency sources for the Flatpak build
+        env:
+          # Update both together: the commit of flatpak-builder-tools and the script's checksum.
+          GENERATOR_COMMIT: e333a844ea4820f4752a5d7db70cf2bc96109bd5
+          GENERATOR_SHA256: b69db8f3b506ec471274a75aaf3f40989afd8670df132467b1d44d38700dd62f
+        run: |
+          python3 -m ensurepip --upgrade >/dev/null 2>&1 || true
+          python3 -m pip install --quiet --user "requirements-parser<1.0.0,>=0.11.0" "packaging>=23.0"
+          curl -fsSL -o /tmp/flatpak-pip-generator.py \
+            "https://raw.githubusercontent.com/flatpak/flatpak-builder-tools/$GENERATOR_COMMIT/pip/flatpak-pip-generator.py"
+          echo "$GENERATOR_SHA256  /tmp/flatpak-pip-generator.py" | sha256sum -c -
+          python3 /tmp/flatpak-pip-generator.py \
+            --runtime org.freedesktop.Sdk//25.08 \
+            -r packaging/flatpak/requirements-minimal.txt \
+            --prefer-wheels pillow,opencv-python-headless,PyNaCl,numpy,cffi,pyotp,qrcode \
+            --wheel-arches x86_64 \
+            --checker-data \
+            -o packaging/flatpak/python3-requirements
+
+      - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          bundle: VaultOTP.flatpak
+          manifest-path: packaging/flatpak/io.github.vaultecki.VaultOTP.yml
+          cache-key: flatpak-builder-${{ github.sha }}
+
+      # The release job only runs if this succeeds, so a broken Flatpak isn't published.
+      - name: Start the finished Flatpak
+        run: |
+          flatpak install -y --noninteractive ./VaultOTP.flatpak
+          dbus-run-session -- xvfb-run -a packaging/flatpak/smoke_test.sh
+
+  release:
+    name: Publish GitHub Release
+    needs: [build-windows, build-flatpak]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: windows-exe
+          path: artifacts
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: VaultOTP-x86_64.flatpak
+          path: artifacts
+
+      - uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ github.ref_name }}
+          generate_release_notes: true
+          files: artifacts/*
