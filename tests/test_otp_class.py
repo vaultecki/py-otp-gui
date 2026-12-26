@@ -4,10 +4,11 @@ import json
 import os
 import time
 
+import pyotp
 import pytest
 
-import exceptions
-from otp_class import OtpClass, SortOrder
+from vaultotp import exceptions
+from vaultotp.otp_class import OtpClass, OtpEntry, SortOrder
 
 TOTP_URI_A = "otpauth://totp/Alpha:aaa@example.com?secret=JBSWY3DPEHPK3PXP&issuer=Alpha"
 TOTP_URI_B = "otpauth://totp/Beta:bbb@example.com?secret=JBSWY3DPEHPK3PXP&issuer=Beta"
@@ -328,3 +329,126 @@ def test_export_then_import_roundtrip(unlocked_otp, tmp_path):
     assert skipped == 0
     assert unlocked_otp.get_entry(TOTP_URI_A).created_at == 10.0
     assert unlocked_otp.get_entry(TOTP_URI_B).created_at == 20.0
+
+
+def test_codes_change_with_the_time_window(unlocked_otp):
+    """A code must not be shown any longer than it is valid."""
+    unlocked_otp.add_uri(TOTP_URI_A)
+    totp = pyotp.TOTP("JBSWY3DPEHPK3PXP")
+    start = 1_700_000_010  # start of a 30 second window
+
+    for date in (start + 20, start + 29, start + 30, start + 45):
+        assert unlocked_otp.gen_otp_number(TOTP_URI_A, date) == totp.at(date)
+
+
+def test_custom_period_and_digits(unlocked_otp):
+    uri = TOTP_URI_A + "&period=60&digits=8"
+    unlocked_otp.add_uri(uri)
+    totp = pyotp.TOTP("JBSWY3DPEHPK3PXP", digits=8, interval=60)
+    for date in (1_700_000_000, 1_700_000_045):
+        assert unlocked_otp.gen_otp_number(uri, date) == totp.at(date)
+
+
+@pytest.mark.parametrize("uri", [
+    "otpauth://hotp/Alpha:aaa?secret=JBSWY3DPEHPK3PXP&counter=1",  # counter-based
+    "otpauth://totp/Alpha:aaa?secret=not-base32!",
+])
+def test_uris_without_usable_codes_are_rejected(unlocked_otp, tmp_path, uri):
+    with pytest.raises(exceptions.UriError):
+        unlocked_otp.add_uri(uri)
+
+    import_file = tmp_path / "import.json"
+    import_file.write_text(json.dumps({uri: {"uri": uri}}))
+    assert unlocked_otp.import_from_json(str(import_file)) == (0, 1)
+
+
+def test_search_ignores_uri_syntax_and_secret(unlocked_otp):
+    unlocked_otp.add_uri(TOTP_URI_A)
+    for query in ("totp", "secret", "JBSWY3"):
+        assert unlocked_otp.search(query) == []
+
+
+def test_sorted_uris_can_be_filtered(unlocked_otp):
+    unlocked_otp.add_uri(TOTP_URI_B)
+    unlocked_otp.add_uri(TOTP_URI_A)
+    assert unlocked_otp.get_sorted_uris(query="example") == [TOTP_URI_A, TOTP_URI_B]
+    assert unlocked_otp.get_sorted_uris(query="beta") == [TOTP_URI_B]
+
+
+@pytest.mark.parametrize(("uri", "label"), [
+    (TOTP_URI_A, "Alpha (aaa@example.com)"),
+    ("otpauth://totp/Jane%20Doe?secret=JBSWY3DPEHPK3PXP", "Jane Doe"),
+    ("otpauth://totp/M%C3%BCller?broken", "Müller"),
+])
+def test_label(uri, label):
+    assert OtpEntry(uri).label == label
+
+
+def test_new_vault_cannot_be_saved_without_password(unlocked_otp):
+    assert unlocked_otp.needs_password
+    unlocked_otp.add_uri(TOTP_URI_A)
+    with pytest.raises(exceptions.InvalidPasswordError):
+        unlocked_otp.save()
+
+
+def test_starting_twice_without_setting_a_password():
+    OtpClass().config.save()
+    assert OtpClass().needs_password
+
+
+def test_emptied_vault_still_checks_the_password():
+    otp = OtpClass()
+    otp.set_new_password("correct horse")
+    otp.save()
+
+    reloaded = OtpClass()
+    assert not reloaded.is_unlocked
+    with pytest.raises(exceptions.InvalidPasswordError):
+        reloaded.unlock_with_password("wrong password")
+
+
+def test_missing_salt_is_not_replaced(isolated_config_dir):
+    config_file = isolated_config_dir / "config.json"
+    config_file.write_text('{"encrypted": "abc"}')
+    with pytest.raises(exceptions.ConfigFileError):
+        OtpClass()
+    assert config_file.read_text() == '{"encrypted": "abc"}'
+
+
+def test_quick_saves_each_get_a_backup_and_old_ones_are_removed(unlocked_otp, isolated_config_dir):
+    unlocked_otp.set_new_password("correct horse")
+    for _ in range(4):
+        unlocked_otp.save()  # the first one has nothing to back up
+    assert len(list(isolated_config_dir.glob("config.json.backup_*"))) == 3
+    for _ in range(4):
+        unlocked_otp.save()
+    assert len(list(isolated_config_dir.glob("config.json.backup_*"))) == 5
+
+
+def test_failed_save_is_not_written_later(unlocked_otp, monkeypatch):
+    unlocked_otp.set_new_password("correct horse")
+    unlocked_otp.save()
+    before = unlocked_otp.config.get("encrypted")
+
+    def fail():
+        raise OSError("disk full")
+
+    monkeypatch.setattr(unlocked_otp.config, "save", fail)
+    unlocked_otp.add_uri(TOTP_URI_A)
+    with pytest.raises(exceptions.ConfigFileError):
+        unlocked_otp.save()
+    assert unlocked_otp.config.get("encrypted") == before
+
+
+@pytest.mark.parametrize("content", ["[]", '"text"'])
+def test_import_rejects_other_json_files(unlocked_otp, tmp_path, content):
+    import_file = tmp_path / "import.json"
+    import_file.write_text(content)
+    with pytest.raises(ValueError, match="not a VaultOTP export"):
+        unlocked_otp.import_from_json(str(import_file))
+
+
+def test_import_skips_unusable_dates(unlocked_otp, tmp_path):
+    import_file = tmp_path / "import.json"
+    import_file.write_text(json.dumps({TOTP_URI_A: {"created_at": "x"}, TOTP_URI_B: {"created_at": 1e30}}))
+    assert unlocked_otp.import_from_json(str(import_file)) == (0, 2)

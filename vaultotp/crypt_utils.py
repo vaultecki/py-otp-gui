@@ -1,4 +1,4 @@
-# Copyright [2025] [ecki]
+# Copyright 2025 ecki
 # SPDX-License-Identifier: Apache-2.0
 
 """
@@ -64,11 +64,11 @@ class CryptoUtils:
             Uses Argon2i algorithm with default parameters for security
         """
         if not password:
-            raise ValueError("Passwort darf nicht leer sein")
+            raise ValueError("The password must not be empty")
 
         if len(salt) != nacl.pwhash.argon2i.SALTBYTES:
             raise ValueError(
-                f"Salt muss {nacl.pwhash.argon2i.SALTBYTES} Bytes lang sein"
+                f"The salt must be {nacl.pwhash.argon2i.SALTBYTES} bytes long"
             )
 
         logger.debug("Deriving key from password")
@@ -106,7 +106,7 @@ class CryptoUtils:
         """
         if len(key) != nacl.secret.SecretBox.KEY_SIZE:
             raise ValueError(
-                f"Schlüssel muss {nacl.secret.SecretBox.KEY_SIZE} Bytes lang sein"
+                f"The key must be {nacl.secret.SecretBox.KEY_SIZE} bytes long"
             )
 
         logger.debug(f"Encrypting {len(data)} bytes")
@@ -138,7 +138,7 @@ class CryptoUtils:
         """
         if len(key) != nacl.secret.SecretBox.KEY_SIZE:
             raise ValueError(
-                f"Schlüssel muss {nacl.secret.SecretBox.KEY_SIZE} Bytes lang sein"
+                f"The key must be {nacl.secret.SecretBox.KEY_SIZE} bytes long"
             )
 
         logger.debug(f"Decrypting {len(encrypted_data)} bytes")
@@ -167,7 +167,7 @@ class CryptoUtils:
             Base64 encoded ASCII string
         """
         if not isinstance(data_bytes, bytes):
-            raise TypeError("Daten müssen vom Typ 'bytes' sein")
+            raise TypeError("Data must be of type 'bytes'")
 
         encoded = base64.b64encode(data_bytes).decode("ascii")
         logger.debug(f"Encoded {len(data_bytes)} bytes to {len(encoded)} char string")
@@ -188,7 +188,7 @@ class CryptoUtils:
             ValueError: If string is not valid base64
         """
         if not isinstance(data_str, str):
-            raise TypeError("Daten müssen vom Typ 'str' sein")
+            raise TypeError("Data must be of type 'str'")
 
         try:
             decoded = base64.b64decode(data_str)
@@ -196,47 +196,4 @@ class CryptoUtils:
             return decoded
         except Exception as e:
             logger.error(f"Base64 decoding failed: {e}")
-            raise ValueError(f"Ungültiger Base64 String: {e}") from e
-
-
-if __name__ == '__main__':
-    # Test cryptography functions
-    logging.basicConfig(
-        level=logging.DEBUG,
-        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-    )
-
-    logger.info("Testing CryptoUtils")
-
-    password = "test_password_1234"
-    plaintext = b"Secret message for encryption test"
-
-    logger.info(f"Original data: {plaintext!r}")
-
-    # Generate salt and derive key
-    salt = CryptoUtils.generate_salt()
-    key = CryptoUtils.derive_key(password, salt)
-    logger.info(f"Salt (base64): {CryptoUtils.encode_base64(salt)}")
-
-    # Encrypt
-    encrypted = CryptoUtils.encrypt(plaintext, key)
-    logger.info(f"Encrypted: {CryptoUtils.encode_base64(encrypted)}")
-
-    # Decrypt with same key
-    key2 = CryptoUtils.derive_key(password, salt)
-    decrypted = CryptoUtils.decrypt(encrypted, key2)
-    logger.info(f"Decrypted: {decrypted!r}")
-
-    # Verify
-    if plaintext == decrypted:
-        logger.info("✓ Encryption/Decryption successful!")
-    else:
-        logger.error("✗ Encryption/Decryption failed!")
-
-    # Test wrong password
-    try:
-        wrong_key = CryptoUtils.derive_key("wrong_password", salt)
-        CryptoUtils.decrypt(encrypted, wrong_key)
-        logger.error("✗ Should have failed with wrong password!")
-    except nacl.exceptions.CryptoError:
-        logger.info("✓ Correctly rejected wrong password")
+            raise ValueError(f"Invalid base64 string: {e}") from e

@@ -5,8 +5,8 @@ import os
 
 import pytest
 
-import config_manager
-from config_manager import ConfigManager
+from vaultotp import config_manager, exceptions
+from vaultotp.config_manager import ConfigManager
 
 
 @pytest.fixture
@@ -111,18 +111,52 @@ def test_load_with_missing_file_leaves_empty_data(config):
     assert config.data == {}
 
 
-def test_load_with_corrupted_json_falls_back_to_empty(config):
-    config.config_file.write_text("not valid json {{{", encoding="utf-8")
-    config.load()
-    assert config.data == {}
+@pytest.mark.parametrize("content", ["not valid json {{{", "", "[]", '{"salt": "abc", "encr'])
+def test_damaged_file_raises_and_is_kept(config, content):
+    config.config_file.write_text(content, encoding="utf-8")
+
+    with pytest.raises(exceptions.ConfigFileError):
+        ConfigManager("TestApp", "config.json")
+    assert config.config_file.read_text(encoding="utf-8") == content
 
 
-def test_load_does_not_raise_on_os_error(config, monkeypatch):
+def test_unreadable_file_raises(config, monkeypatch):
     config.config_file.write_text("{}", encoding="utf-8")
 
     def raise_os_error(*args, **kwargs):
         raise OSError("permission denied")
 
     monkeypatch.setattr(config_manager.json, "load", raise_os_error)
-    config.load()
-    assert config.data == {}
+    with pytest.raises(exceptions.ConfigFileError):
+        config.load()
+
+
+def test_failed_save_keeps_old_file(config, monkeypatch):
+    config.set("key", "old")
+    config.save()
+
+    def write_half_then_fail(data, f, **kwargs):
+        f.write('{"key": "ne')
+        raise OSError("disk full")
+
+    monkeypatch.setattr(config_manager.json, "dump", write_half_then_fail)
+    config.set("key", "new")
+    with pytest.raises(OSError):
+        config.save()
+
+    assert json.loads(config.config_file.read_text(encoding="utf-8")) == {"key": "old"}
+    assert [f.name for f in config.config_path.iterdir()] == ["config.json"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need extra rights on Windows")
+def test_save_follows_symlink(config, tmp_path):
+    (tmp_path / "synced").mkdir()
+    target = tmp_path / "synced" / "vault.json"
+    target.write_text("{}", encoding="utf-8")
+    config.config_file.symlink_to(target)
+
+    config.set("key", "value")
+    config.save()
+
+    assert config.config_file.is_symlink()
+    assert json.loads(target.read_text(encoding="utf-8")) == {"key": "value"}

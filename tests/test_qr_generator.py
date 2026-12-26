@@ -5,8 +5,8 @@ import tkinter
 import pytest
 from PIL import Image, ImageTk
 
-import service
-from qr_generator import QRGenerator
+from vaultotp import service
+from vaultotp.qr_generator import QRGenerator
 
 TEST_URI = "otpauth://totp/TestApp:user@example.com?secret=JBSWY3DPEHPK3PXP&issuer=TestApp"
 

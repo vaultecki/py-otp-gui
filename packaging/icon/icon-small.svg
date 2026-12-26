@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Copyright 2025 ecki, SPDX-License-Identifier: Apache-2.0. Simplified for 16 to 32 px. -->
+  <rect width="512" height="512" rx="100" fill="#173b68"/>
+  <circle cx="256" cy="256" r="176" fill="none" stroke="#5b7899" stroke-width="56"/>
+  <path d="M256 80A176 176 0 1 1 80 256" fill="none" stroke="#5fd6ff" stroke-width="56"/>
+  <path d="M256 160a56 56 0 0 1 28 104L300 352H212L228 264A56 56 0 0 1 256 160Z" fill="#ffffff" stroke="#ffffff" stroke-width="14" stroke-linejoin="round"/>
+</svg>

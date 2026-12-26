@@ -5,7 +5,7 @@ import nacl.pwhash
 import nacl.secret
 import pytest
 
-from crypt_utils import CryptoUtils
+from vaultotp.crypt_utils import CryptoUtils
 
 
 def test_generate_salt_has_correct_length():

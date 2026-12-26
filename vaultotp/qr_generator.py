@@ -1,4 +1,4 @@
-# Copyright [2025] [ecki]
+# Copyright 2025 ecki
 # SPDX-License-Identifier: Apache-2.0
 
 """
@@ -8,7 +8,7 @@ This module generates QR codes that can be scanned by authenticator apps.
 """
 
 import logging
-from typing import Optional
+from pathlib import Path
 
 import qrcode
 from PIL import Image, ImageTk
@@ -25,7 +25,7 @@ class QRGenerator:
     """
 
     @staticmethod
-    def generate_qr_image(uri: str, size: int = 300) -> Optional[Image.Image]:
+    def generate_qr_image(uri: str, size: int = 300) -> Image.Image | None:
         """
         Generate QR code image from OTP URI.
 
@@ -64,7 +64,7 @@ class QRGenerator:
             return None
 
     @staticmethod
-    def generate_qr_photoimage(uri: str, size: int = 300) -> Optional[ImageTk.PhotoImage]:
+    def generate_qr_photoimage(uri: str, size: int = 300) -> ImageTk.PhotoImage | None:
         """
         Generate QR code as Tkinter PhotoImage.
 
@@ -101,35 +101,14 @@ class QRGenerator:
         try:
             img = QRGenerator.generate_qr_image(uri, size)
             if img:
-                img.save(filepath, "PNG")
+                # The code contains the secret, so keep the file owner-only
+                path = Path(filepath)
+                path.touch(mode=0o600)
+                path.chmod(0o600)
+                img.save(path, "PNG")
                 logger.info(f"QR code saved to: {filepath}")
                 return True
             return False
         except Exception as e:
             logger.error(f"Failed to save QR code: {e}")
             return False
-
-
-if __name__ == '__main__':
-    # Test QR code generation
-    logging.basicConfig(
-        level=logging.DEBUG,
-        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-    )
-
-    logger.info("Testing QR Generator")
-
-    test_uri = "otpauth://totp/TestApp:user@example.com?secret=JBSWY3DPEHPK3PXP&issuer=TestApp"
-
-    # Test image generation
-    img = QRGenerator.generate_qr_image(test_uri)
-    if img:
-        logger.info("✓ QR image generated")
-    else:
-        logger.error("✗ QR image generation failed")
-
-    # Test file saving
-    if QRGenerator.save_qr_to_file(test_uri, "test_qr.png"):
-        logger.info("✓ QR code saved to file")
-    else:
-        logger.error("✗ QR code save failed")

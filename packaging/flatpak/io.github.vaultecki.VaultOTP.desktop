@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=VaultOTP
+Comment=Generate one-time passwords from an encrypted vault
+Comment[de]=Einmalpasswörter aus einem verschlüsselten Tresor erzeugen
+Exec=vaultotp
+Icon=io.github.vaultecki.VaultOTP
+Categories=Utility;Security;
+Keywords=2FA;MFA;TOTP;OTP;authenticator;
+Terminal=false
+StartupNotify=true
+StartupWMClass=VaultOTP
