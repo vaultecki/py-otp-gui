@@ -20,6 +20,8 @@
 - Export and import as JSON
 - Automatic backups of the five previous versions of the vault
 
+Please read the [risks and limitations](#risks-and-limitations) before you rely on it.
+
 ## Installation
 
 ### Downloads
@@ -54,12 +56,31 @@ vaultotp
 
 **Lock Vault** forgets the key and all entries until the password is entered again.
 
-## Good to know
+## Risks and limitations
+
+**This project has not been independently audited** and comes without any warranty.
+
+You can lose access:
 
 - **There is no password recovery.** Without the password, the entries are lost. Keep the recovery codes of your accounts somewhere else.
+- **The automatic backups are in the same folder as the vault.** They don't help if the disk fails, so copy the vault to another place too.
+- **Don't open the app twice at the same time.** The window that saves last overwrites the changes of the other one.
+
+Others could get your codes:
+
+- **The password is the only protection of a copied vault.** The app accepts 4 characters, but that can be guessed quickly. Use a long passphrase.
 - **Exports are not encrypted.** The JSON file and saved QR codes contain your secrets in plain text. Delete them once you no longer need them.
+- **Old backups keep their old password** and may contain deleted entries. If a password has become known, delete the backups made with it as well.
+- **The vault doesn't lock itself.** Use **Lock Vault** or close the app when you leave the computer.
+- **It can't protect against malware** on your computer while the vault is unlocked.
+- Codes on the same computer as your passwords protect less than codes on a separate device.
+
+What it can't do:
+
 - **Only time-based codes (TOTP) are supported**, with any period and number of digits. Counter-based codes (HOTP) and Google Authenticator's export QR codes (`otpauth-migration://`) are not.
+- **The clock of the computer must be right**, otherwise the codes are rejected.
 - **There is no camera scanner.** QR codes are read from image files, for example a screenshot.
+- **The downloads are not signed.** Windows may warn about an unknown publisher. The Flatpak is for x86_64 only. macOS is not tested.
 - **The Flatpak only sees** the desktop, documents, downloads and pictures folders. To allow more:
 
   ```bash
@@ -86,9 +107,8 @@ the password that was set when it was made.
 - The vault, its backups, exports and saved QR codes are only readable by your user account (Linux and macOS).
 - The clipboard is cleared after 30 seconds, when locking and when closing the app. Clipboard managers may keep their own history.
 - While the vault is unlocked, the secrets are in memory. Locking overwrites the key, but Python can't reliably erase the decrypted entries; traces may remain until the memory is reused.
-- Codes on the same computer as your passwords protect less than codes on a separate device.
 
-**This project has not been independently audited.**
+See also [Risks and limitations](#risks-and-limitations).
 
 ## Contributing
 
